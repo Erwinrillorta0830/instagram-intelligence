@@ -75,7 +75,8 @@ export const processAnalysis = inngest.createFunction(
         const results = await step.run(
             "collect-all-accounts-parallel",
             async () => {
-                return await Promise.all(
+                const startedAt = Date.now();
+                const accountResults = await Promise.all(
                     setup.accounts.map(async (account) => {
                         const collection = await collectAccountPosts(
                             account.account_id,
@@ -202,6 +203,13 @@ export const processAnalysis = inngest.createFunction(
                         };
                     })
                 );
+
+                console.info("[analysis] Account collection finished", {
+                    runId,
+                    accountCount: accountResults.length,
+                    durationMs: Date.now() - startedAt,
+                });
+                return accountResults;
             }
         );
 

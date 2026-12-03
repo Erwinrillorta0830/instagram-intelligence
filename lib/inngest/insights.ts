@@ -40,10 +40,18 @@ export const processInsights = inngest.createFunction(
 
     const postIds = [...new Set(runPosts.map((p) => p.post_id))];
 
-    // 2. Poll until all transcriptions reach a terminal state (every 3 seconds, max ~3 min)
+    // Give transcription up to one minute, then use captions for unfinished posts.
+    const waitDeadline = await step.run("set-transcription-deadline", () =>
+      Date.now() + 60_000
+    );
     let transcriptsDone = false;
     for (let attempt = 0; attempt < 60 && !transcriptsDone; attempt++) {
       if (attempt > 0) {
+        const deadlineReached = await step.run(
+          `check-transcription-deadline-${attempt}`,
+          () => Date.now() >= waitDeadline
+        );
+        if (deadlineReached) break;
         await step.sleep(`poll-sleep-${attempt}`, "3 seconds");
       }
 
@@ -87,8 +95,22 @@ export const processInsights = inngest.createFunction(
       if (postsRes.error) throw postsRes.error;
       if (accountsRes.error) throw accountsRes.error;
 
+      const transcripts = transcriptsRes.data ?? [];
+      const statusByPost = new Map(transcripts.map((row) => [row.post_id, row.status]));
+      const pendingPostIds = postIds.filter((id) => {
+        const status = statusByPost.get(id);
+        return !status || status === "pending";
+      });
+      console.info("[analysis] Transcript collection finished", {
+        runId,
+        durationMs: Date.now() - (waitDeadline - 60_000),
+        postCount: postIds.length,
+        completedCount: transcripts.filter((row) => row.status === "completed").length,
+        pendingPostIds,
+      });
+
       return {
-        transcripts: transcriptsRes.data ?? [],
+        transcripts,
         posts: postsRes.data ?? [],
         accounts: accountsRes.data ?? [],
       };
@@ -97,7 +119,9 @@ export const processInsights = inngest.createFunction(
     // 4. Build LLM input
     const insightsInput = await step.run("build-insights-input", async () => {
       const transcriptMap = new Map(
-        rawData.transcripts.map((t) => [t.post_id, t.transcript as string | null])
+        rawData.transcripts
+          .filter((t) => t.status === "completed")
+          .map((t) => [t.post_id, t.transcript as string | null])
       );
       const postMap = new Map(
         rawData.posts.map((p) => [p.id, p.caption as string | null])
@@ -139,7 +163,15 @@ export const processInsights = inngest.createFunction(
 
     // 5. Call Gemini
     const insights = await step.run("generate-gemini-insights", async () => {
-      return generateInsights(insightsInput);
+      const startedAt = Date.now();
+      try {
+        return await generateInsights(insightsInput);
+      } finally {
+        console.info("[analysis] Gemini request finished", {
+          runId,
+          durationMs: Date.now() - startedAt,
+        });
+      }
     });
 
     // 6. Save to Supabase (upsert to handle retries/re-runs safely)
