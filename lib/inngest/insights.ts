@@ -40,11 +40,11 @@ export const processInsights = inngest.createFunction(
 
     const postIds = [...new Set(runPosts.map((p) => p.post_id))];
 
-    // 2. Poll until all transcriptions reach a terminal state (every 5 seconds)
+    // 2. Poll until all transcriptions reach a terminal state (every 3 seconds, max ~3 min)
     let transcriptsDone = false;
-    for (let attempt = 0; attempt < 40 && !transcriptsDone; attempt++) {
+    for (let attempt = 0; attempt < 60 && !transcriptsDone; attempt++) {
       if (attempt > 0) {
-        await step.sleep(`poll-sleep-${attempt}`, "5 seconds");
+        await step.sleep(`poll-sleep-${attempt}`, "3 seconds");
       }
 
       transcriptsDone = await step.run(

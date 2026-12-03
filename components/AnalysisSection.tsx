@@ -34,6 +34,12 @@ interface AnalysisRunData {
     username: string;
     niche: string | null;
   }>;
+  progress?: {
+    accounts_total: number;
+    accounts_scraped: number;
+    posts_total: number;
+    transcripts_done: number;
+  };
   insights: {
     competitor_patterns: {
       themes: string[];
@@ -312,7 +318,7 @@ export function AnalysisSection({ accounts, onNavigateToAccounts }: AnalysisSect
   const startPolling = useCallback(
     (rid: string) => {
       pollRunStatus(rid);
-      pollingRef.current = setInterval(() => pollRunStatus(rid), 3000);
+      pollingRef.current = setInterval(() => pollRunStatus(rid), 2500);
 
       // Elapsed timer
       setElapsedSeconds(0);
@@ -721,32 +727,59 @@ export function AnalysisSection({ accounts, onNavigateToAccounts }: AnalysisSect
 
           {/* Status steps */}
           <div className="w-full max-w-xs space-y-3">
-            <StatusStep
-              label="Scraping top posts via Apify"
-              status={
-                elapsedSeconds < 25 && runStatus === "pending"
-                  ? "active"
-                  : "done"
-              }
-            />
-            <StatusStep
-              label="Transcribing video audio with Gemini"
-              status={
-                elapsedSeconds < 25 && runStatus === "pending"
-                  ? "pending"
-                  : runStatus === "completed"
-                  ? "done"
-                  : "active"
-              }
-            />
-            <StatusStep
-              label="Generating AI insights & scripts"
-              status={
-                runStatus === "completed"
-                  ? "done"
-                  : "pending"
-              }
-            />
+            {(() => {
+              const prog = runData?.progress;
+              const accountsTotal = prog?.accounts_total ?? 0;
+              const accountsScraped = prog?.accounts_scraped ?? 0;
+              const postsTotal = prog?.posts_total ?? 0;
+              const transcriptsDone = prog?.transcripts_done ?? 0;
+
+              const scrapingDone =
+                accountsTotal > 0 && accountsScraped >= accountsTotal;
+              const transcribingDone =
+                scrapingDone && postsTotal > 0 && transcriptsDone >= postsTotal;
+
+              return (
+                <>
+                  <StatusStep
+                    label={
+                      accountsTotal > 0
+                        ? `Scraping top posts (${accountsScraped}/${accountsTotal} accounts)`
+                        : "Scraping top posts via Apify"
+                    }
+                    status={
+                      runStatus === "completed" || scrapingDone
+                        ? "done"
+                        : "active"
+                    }
+                  />
+                  <StatusStep
+                    label={
+                      postsTotal > 0
+                        ? `Transcribing video audio (${transcriptsDone}/${postsTotal} posts)`
+                        : "Transcribing video audio with Gemini"
+                    }
+                    status={
+                      runStatus === "completed" || transcribingDone
+                        ? "done"
+                        : scrapingDone
+                        ? "active"
+                        : "pending"
+                    }
+                  />
+                  <StatusStep
+                    label="Generating AI insights & scripts"
+                    status={
+                      runStatus === "completed"
+                        ? "done"
+                        : transcribingDone
+                        ? "active"
+                        : "pending"
+                    }
+                  />
+                </>
+              );
+            })()}
           </div>
         </div>
       )}

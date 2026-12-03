@@ -12,7 +12,7 @@ import { pipeline } from "node:stream/promises";
 import { transcribeWithGemini } from "@/lib/gemini/transcription";
 
 const MAX_BYTES = 100 * 1024 * 1024;
-const DOWNLOAD_TIMEOUT_MS = 25000;
+const DOWNLOAD_TIMEOUT_MS = 15000;
 
 const ALLOWED_TYPES = new Map([
     ["video/mp4", ".mp4"],

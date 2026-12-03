@@ -3,6 +3,8 @@ import "server-only";
 
 import { inngest } from "./client";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { extractVideoUrl } from "@/lib/apify/media";
+import { markPostsUnavailable } from "@/server/repositories/transcript.repository";
 import { transcribePost } from "@/server/services/post-transcription.service";
 
 /**
@@ -25,7 +27,8 @@ export const processTranscriptions = inngest.createFunction(
             throw new Error("Invalid transcription run ID");
         }
 
-        // Load the selected posts in a stable order.
+        // Load only selected posts that actually need video transcription:
+        // skip already completed/unavailable posts, and bulk-mark non-video posts.
         const postIds = await step.run(
             "load-selected-posts",
             async () => {
@@ -41,11 +44,63 @@ export const processTranscriptions = inngest.createFunction(
 
                 if (error) throw error;
 
-                return [
+                const allPostIds = [
                     ...new Set(
                         (data ?? []).map((post) => post.post_id)
                     ),
                 ];
+
+                if (allPostIds.length === 0) return [];
+
+                const [{ data: existingTranscripts, error: txErr }, { data: postRows, error: postsErr }] =
+                    await Promise.all([
+                        db
+                            .from("transcripts")
+                            .select("post_id, status")
+                            .in("post_id", allPostIds),
+                        db
+                            .from("posts")
+                            .select("id, raw_data")
+                            .in("id", allPostIds),
+                    ]);
+
+                if (txErr) throw txErr;
+                if (postsErr) throw postsErr;
+
+                const doneSet = new Set(
+                    (existingTranscripts ?? [])
+                        .filter((t) =>
+                            t.status === "completed" || t.status === "unavailable"
+                        )
+                        .map((t) => t.post_id)
+                );
+
+                const rawById = new Map(
+                    (postRows ?? []).map((p) => [
+                        p.id,
+                        p.raw_data as Record<string, unknown> | null,
+                    ])
+                );
+
+                const unavailableIds: string[] = [];
+                const toTranscribe: string[] = [];
+
+                for (const id of allPostIds) {
+                    if (doneSet.has(id)) continue;
+
+                    const mediaUrl = extractVideoUrl(rawById.get(id) ?? null);
+                    if (!mediaUrl) {
+                        unavailableIds.push(id);
+                    } else {
+                        toTranscribe.push(id);
+                    }
+                }
+
+                if (unavailableIds.length > 0) {
+                    await markPostsUnavailable(unavailableIds);
+                }
+
+                return toTranscribe;
             }
         );
 
@@ -100,7 +155,7 @@ export const processSingleTranscription = inngest.createFunction(
             { event: "transcription/post.requested" },
         ],
         retries: 0,
-        concurrency: { limit: 2 },
+        concurrency: { limit: 8 },
     },
     async ({ event, step }) => {
         const { runId, postId } = event.data;

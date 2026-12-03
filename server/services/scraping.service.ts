@@ -29,21 +29,39 @@ export async function collectAccountPosts(
     );
 
     let posts: InstagramPost[] = [];
+    let usedCache = false;
 
-    // Optimization 1: Reuse existing posts from DB if we already collected at least 10
+    // Optimization 1: Reuse existing posts from DB if scraped within the last 12 hours
+    // or if we already collected at least 10 posts in this window.
     if (!forceRefresh) {
-        const { data: cachedRows } = await supabase
-            .from("posts")
-            .select("*")
-            .eq("account_id", account.id)
-            .gte("published_at", since.toISOString())
-            .lte("published_at", until.toISOString())
-            .order("view_count", { ascending: false, nullsFirst: false });
+        const twelveHoursAgo = new Date(
+            Date.now() - 12 * 60 * 60 * 1000
+        ).toISOString();
 
-        if (cachedRows && cachedRows.length >= 10) {
+        const [{ data: cachedRows }, { data: recentScrape }] = await Promise.all([
+            supabase
+                .from("posts")
+                .select("*")
+                .eq("account_id", account.id)
+                .gte("published_at", since.toISOString())
+                .lte("published_at", until.toISOString())
+                .order("view_count", { ascending: false, nullsFirst: false }),
+            supabase
+                .from("posts")
+                .select("id")
+                .eq("account_id", account.id)
+                .gte("collected_at", twelveHoursAgo)
+                .limit(1),
+        ]);
+
+        const wasRecentlyScraped = (recentScrape?.length ?? 0) > 0;
+        const hasEnoughCached = (cachedRows?.length ?? 0) >= 10;
+
+        if (cachedRows && (hasEnoughCached || wasRecentlyScraped)) {
             console.log(
                 `[CACHE] Reusing ${cachedRows.length} cached posts for @${account.username}`
             );
+            usedCache = true;
             posts = cachedRows.map((row: any) => ({
                 shortcode: row.shortcode,
                 accountUsername: account.username,
@@ -59,7 +77,7 @@ export async function collectAccountPosts(
     }
 
     // Optimization 2: Scrape only 30 posts instead of 100 (cuts Apify time by ~70%)
-    if (posts.length === 0) {
+    if (!usedCache) {
         console.log(
             `[SCRAPE] Scraping recent posts for @${account.username} via Apify (limit: 30)...`
         );

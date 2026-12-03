@@ -26,10 +26,10 @@ export async function GET(
       return NextResponse.json({ error: "Analysis not found" }, { status: 404 });
     }
 
-    // Load accounts
+    // Load accounts with scrape status
     const { data: accountRows, error: accountsError } = await db
       .from("analysis_run_accounts")
-      .select("account_id, role, accounts(username, niche)")
+      .select("account_id, role, status, accounts(username, niche)")
       .eq("run_id", id);
 
     if (accountsError) throw accountsError;
@@ -37,9 +37,35 @@ export async function GET(
     const accounts = (accountRows ?? []).map((a) => ({
       account_id: a.account_id,
       role: a.role as "client" | "competitor",
+      status: a.status as string,
       username: (a.accounts as any)?.username ?? a.account_id,
       niche: (a.accounts as any)?.niche ?? null,
     }));
+
+    const accountsTotal = accounts.length;
+    const accountsScraped = accounts.filter((a) => a.status === "completed").length;
+
+    // Load live transcription progress if not yet completed
+    let postsTotal = 0;
+    let transcriptsDone = 0;
+    if (run.status !== "completed") {
+      const { data: runPosts } = await db
+        .from("analysis_run_posts")
+        .select("post_id")
+        .eq("run_id", id);
+
+      const uniquePostIds = [...new Set((runPosts ?? []).map((p) => p.post_id))];
+      postsTotal = uniquePostIds.length;
+
+      if (postsTotal > 0) {
+        const { count } = await db
+          .from("transcripts")
+          .select("id", { count: "exact", head: true })
+          .in("post_id", uniquePostIds)
+          .in("status", ["completed", "unavailable", "failed"]);
+        transcriptsDone = count ?? 0;
+      }
+    }
 
     // Load insights if available in analysis_results
     let insights = null;
@@ -93,6 +119,12 @@ export async function GET(
         completed_at: run.completed_at || (results ? results.created_at : null),
         error_message: run.error_message,
         accounts,
+        progress: {
+          accounts_total: accountsTotal,
+          accounts_scraped: accountsScraped,
+          posts_total: postsTotal,
+          transcripts_done: transcriptsDone,
+        },
         insights,
         scripts,
       },

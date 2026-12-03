@@ -1,7 +1,10 @@
 
 import "server-only";
 
+import { readFile, stat } from "node:fs/promises";
+
 import {
+    createPartFromBase64,
     createPartFromUri,
     createUserContent,
 } from "@google/genai";
@@ -31,6 +34,8 @@ NO_SPEECH_DETECTED
 
 const POLL_INTERVAL_MS = 1500;
 const PROCESSING_TIMEOUT_MS = 120000;
+// 14 MB binary ≈ 18.7 MB base64, safely under Gemini's 20 MB inline payload limit
+const MAX_INLINE_BYTES = 14 * 1024 * 1024;
 
 export async function transcribeWithGemini(
     filePath: string,
@@ -44,6 +49,34 @@ export async function transcribeWithGemini(
 
     const model =
         process.env.GEMINI_MODEL || "gemini-3.1-flash-lite";
+
+    // Fast path: inline base64 skips Files API upload, ACTIVE polling, and delete round-trips
+    try {
+        const fileStat = await stat(filePath);
+        if (fileStat.size > 0 && fileStat.size <= MAX_INLINE_BYTES) {
+            const buffer = await readFile(filePath);
+            const inlineResponse = await ai.models.generateContent({
+                model,
+                contents: createUserContent([
+                    createPartFromBase64(
+                        buffer.toString("base64"),
+                        mimeType
+                    ),
+                    PROMPT,
+                ]),
+            });
+
+            const inlineText = inlineResponse.text?.trim();
+            if (inlineText) {
+                return { text: inlineText, model };
+            }
+        }
+    } catch (inlineError) {
+        console.warn(
+            "[TRANSCRIPTION] Inline Gemini path failed, falling back to Files API:",
+            inlineError instanceof Error ? inlineError.message : inlineError
+        );
+    }
 
     let uploadedFileName: string | undefined;
 

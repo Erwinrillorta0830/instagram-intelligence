@@ -1,8 +1,10 @@
 
-import { NextRequest, NextResponse } from "next/server";
+import { connection, NextRequest, NextResponse } from "next/server";
 import { getPostsByAccountId } from "@/server/repositories/post.repository";
 
 export async function GET(request: NextRequest) {
+    await connection();
+
     try {
         const accountId = request.nextUrl.searchParams.get("accountId");
 
